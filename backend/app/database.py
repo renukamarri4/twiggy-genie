@@ -4,15 +4,24 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config import settings
 
-connect_args = {}
+database_url = settings.DATABASE_URL
 
-if settings.DATABASE_URL.startswith("sqlite"):
-    connect_args = {"check_same_thread": False}
+# Use psycopg v3 with SQLAlchemy
+if database_url.startswith("postgresql://"):
+    database_url = database_url.replace(
+        "postgresql://",
+        "postgresql+psycopg://",
+        1
+    )
 
 engine = create_engine(
-    settings.DATABASE_URL,
-    connect_args=connect_args,
+    database_url,
     pool_pre_ping=True,
+    connect_args=(
+        {"check_same_thread": False}
+        if database_url.startswith("sqlite")
+        else {}
+    ),
 )
 
 SessionLocal = sessionmaker(
