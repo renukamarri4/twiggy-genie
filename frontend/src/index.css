@@ -1,0 +1,34 @@
+
+:root {
+  font-family: 'DM Sans', sans-serif;
+  color: #24251f;
+  background: #f8f8f5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  color: #24251f;
+  background: #f8f8f5;
+}
+
+input, textarea {
+  color: #24251f !important;
+  background: transparent;
+  caret-color: #f05a32;
+}
+
+input::placeholder {
+  color: #999990;
+  opacity: 1;
+}
