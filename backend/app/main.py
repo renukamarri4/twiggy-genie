@@ -1,4 +1,6 @@
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -21,21 +23,27 @@ from app.routes.cart import router as cart_router
 from app.routes.orders import router as orders_router
 from app.routes.agent import router as agent_router
 
+from mcp_server.server import app as mcp_app
+
 Base.metadata.create_all(bind=engine)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with mcp_app.router.lifespan_context(mcp_app):
+        yield
+
 
 app = FastAPI(
     title="Twiggy Genie API",
     description="AI-powered food ordering platform using MCP",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
-# Allow the React frontend to communicate with FastAPI.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -60,3 +68,7 @@ def home():
 @app.get("/health")
 def health():
     return {"status": "healthy"}
+
+
+# Keep API routes first; forward remaining paths to the MCP app.
+app.mount("/", mcp_app)
