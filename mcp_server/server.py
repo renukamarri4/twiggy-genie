@@ -1,20 +1,30 @@
 
 from mcp.server.fastmcp import FastMCP, Context
+from mcp.server.transport_security import TransportSecuritySettings
 
 from app.database import SessionLocal
 from app.models import User, Restaurant, Dish, Cart, CartItem, Order
 from app.security.jwt_handler import verify_access_token
 
 from app.services.cart_service import add_item_to_cart
-from app.services.guardrails import check_diet, check_allergens
 from app.services.order_service import (
     preview_order as create_order_preview,
     place_order as create_order,
 )
 
 
+# Allow the public Render hostname to reach the MCP server.
+transport_security = TransportSecuritySettings(
+    enable_dns_rebinding_protection=True,
+    allowed_hosts=[
+        "twiggy-genie-1-v3tu.onrender.com",
+        "twiggy-genie-1-v3tu.onrender.com:*",
+    ],
+)
+
 mcp = FastMCP(
     "Twiggy Genie",
+    transport_security=transport_security,
     instructions="""
     You are Twiggy Genie, an AI-powered food ordering assistant.
 
@@ -39,10 +49,8 @@ mcp = FastMCP(
     5. Use cuisine only when the user requests a cuisine category.
     6. If the user does not specify a city, use their saved city.
     7. Do not repeatedly search using cuisine synonyms.
-    8. Do not call search_restaurants with empty filters
-       merely to broaden a search.
-    9. Reuse restaurant IDs returned by search_restaurants
-       when calling get_menu.
+    8. Do not call search_restaurants with empty filters merely to broaden a search.
+    9. Reuse restaurant IDs returned by search_restaurants when calling get_menu.
     10. If no matching restaurant exists, explain that honestly.
     11. Never infer dish availability from restaurant names.
 
