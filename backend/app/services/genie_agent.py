@@ -3,10 +3,13 @@ import asyncio
 import json
 import time
 
+import httpx
 from google import genai
 from google.genai import types
 from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client as streamablehttp_client
+from mcp.client.streamable_http import (
+    streamable_http_client as streamablehttp_client,
+)
 
 from app.config import settings
 
@@ -77,8 +80,6 @@ ORDERS:
 11. Orders above ₹2000 require additional explicit confirmation.
 12. Never claim an order was placed without trusted confirmation.
 
-
-
 EFFICIENCY:
 1. Prefer fewer relevant tool calls.
 2. Do not search again when existing results answer the request.
@@ -103,10 +104,7 @@ class GenieAgent:
 
         self.model = "gemini-3.5-flash-lite"
 
-        # Prevent simultaneous Gemini requests.
         self.gemini_lock = asyncio.Lock()
-
-        # Rate-limit protection.
         self.last_request_time = 0.0
         self.minimum_request_interval = 4.2
 
@@ -115,11 +113,6 @@ class GenieAgent:
         contents,
         gemini_tools
     ):
-        """
-        Send a Gemini request with request pacing
-        and retries for temporary rate-limit errors.
-        """
-
         max_retries = 2
 
         async with self.gemini_lock:
@@ -158,10 +151,7 @@ class GenieAgent:
                         or "RATE LIMIT" in error_text
                     )
 
-                    if not is_rate_limit:
-                        raise
-
-                    if attempt >= max_retries:
+                    if not is_rate_limit or attempt >= max_retries:
                         raise
 
                     wait_seconds = 35 * (attempt + 1)
@@ -183,9 +173,7 @@ class GenieAgent:
 
         contents = []
 
-        # Restore conversation history.
         for item in history or []:
-
             role = item.get("role")
             content = item.get("content", "")
 
@@ -197,7 +185,6 @@ class GenieAgent:
                     )
                 )
 
-        # Add the latest user message.
         contents.append(
             types.Content(
                 role="user",
@@ -209,194 +196,199 @@ class GenieAgent:
             "Authorization": f"Bearer {token}"
         }
 
-        # Track exact tool calls to prevent duplicate execution.
         executed_calls = set()
+
+        # Use the configured MCP URL when available.
+        mcp_url = getattr(
+            settings,
+            "MCP_SERVER_URL",
+            "http://127.0.0.1:8001/mcp"
+        )
 
         try:
 
-            async with streamablehttp_client(
-                "http://127.0.0.1:8001/mcp",
+            async with httpx.AsyncClient(
                 headers=headers,
-            ) as (read_stream, write_stream, _):
+                timeout=60.0,
+            ) as http_client:
 
-                async with ClientSession(
-                    read_stream,
-                    write_stream
-                ) as session:
+                async with streamablehttp_client(
+                    mcp_url,
+                    http_client=http_client,
+                ) as (read_stream, write_stream, _):
 
-                    await session.initialize()
+                    async with ClientSession(
+                        read_stream,
+                        write_stream
+                    ) as session:
 
-                    # Discover available authenticated MCP tools.
-                    available_tools = await session.list_tools()
+                        await session.initialize()
 
-                    function_declarations = []
+                        available_tools = await session.list_tools()
 
-                    for tool in available_tools.tools:
-                        function_declarations.append({
-                            "name": tool.name,
-                            "description": tool.description or "",
-                            "parameters": tool.inputSchema
-                        })
+                        function_declarations = []
 
-                    gemini_tools = [
-                        {
-                            "function_declarations": function_declarations
-                        }
-                    ]
+                        for tool in available_tools.tools:
+                            function_declarations.append({
+                                "name": tool.name,
+                                "description": tool.description or "",
+                                "parameters": tool.inputSchema
+                            })
 
-                    # Allow multiple tool interactions.
-                    for iteration in range(8):
-
-                        print(
-                            f"[GENIE DEBUG] Iteration "
-                            f"{iteration + 1}/8"
-                        )
-
-                        response = await self.generate_with_retry(
-                            contents,
-                            gemini_tools
-                        )
-
-                        if not response.candidates:
-                            return (
-                                "Sorry, I couldn't generate a response."
-                            )
-
-                        model_content = response.candidates[0].content
-
-                        if not model_content:
-                            return (
-                                "Sorry, I couldn't generate a response."
-                            )
-
-                        function_calls = [
-                            part.function_call
-                            for part in model_content.parts
-                            if part.function_call
+                        gemini_tools = [
+                            {
+                                "function_declarations": function_declarations
+                            }
                         ]
 
-                        # No more tool calls: return the final answer.
-                        if not function_calls:
-                            return response.text or (
-                                "Sorry, I couldn't generate a response."
-                            )
-
-                        contents.append(model_content)
-
-                        function_responses = []
-
-                        for function_call in function_calls:
-
-                            tool_name = function_call.name
-
-                            arguments = dict(
-                                function_call.args or {}
-                            )
+                        for iteration in range(8):
 
                             print(
-                                f"[GENIE DEBUG] Tool: {tool_name} "
-                                f"| Arguments: {arguments}"
+                                f"[GENIE DEBUG] Iteration "
+                                f"{iteration + 1}/8"
                             )
 
-                            call_key = json.dumps(
-                                {
-                                    "name": tool_name,
-                                    "arguments": arguments
-                                },
-                                sort_keys=True,
-                                default=str
+                            response = await self.generate_with_retry(
+                                contents,
+                                gemini_tools
                             )
 
-                            # Never allow AI-generated order placement.
-                            if tool_name == "place_order":
+                            if not response.candidates:
+                                return (
+                                    "Sorry, I couldn't generate a response."
+                                )
 
-                                tool_result = {
-                                    "success": False,
-                                    "error": (
-                                        "Order placement is disabled "
-                                        "in the AI conversation. "
-                                        "Use the separate trusted "
-                                        "confirmation flow."
-                                    )
-                                }
+                            model_content = response.candidates[0].content
 
-                            # Prevent identical tool calls.
-                            elif call_key in executed_calls:
+                            if not model_content:
+                                return (
+                                    "Sorry, I couldn't generate a response."
+                                )
 
-                                tool_result = {
-                                    "success": False,
-                                    "error": (
-                                        "This exact tool call was already "
-                                        "executed during this request. "
-                                        "Do not repeat it. Use the previous "
-                                        "result to answer the user."
-                                    )
-                                }
+                            function_calls = [
+                                part.function_call
+                                for part in model_content.parts
+                                if part.function_call
+                            ]
 
-                            else:
+                            if not function_calls:
+                                return response.text or (
+                                    "Sorry, I couldn't generate a response."
+                                )
 
-                                executed_calls.add(call_key)
+                            contents.append(model_content)
 
-                                try:
+                            function_responses = []
 
-                                    result = await session.call_tool(
-                                        tool_name,
-                                        arguments=arguments
-                                    )
+                            for function_call in function_calls:
 
-                                    structured = getattr(
-                                        result,
-                                        "structuredContent",
-                                        None
-                                    )
+                                tool_name = function_call.name
 
-                                    if structured is not None:
-                                        tool_result = structured
+                                arguments = dict(
+                                    function_call.args or {}
+                                )
 
-                                    else:
+                                print(
+                                    f"[GENIE DEBUG] Tool: {tool_name} "
+                                    f"| Arguments: {arguments}"
+                                )
 
-                                        result_text = "\n".join(
-                                            item.text
-                                            for item in result.content
-                                            if hasattr(item, "text")
-                                        )
+                                call_key = json.dumps(
+                                    {
+                                        "name": tool_name,
+                                        "arguments": arguments
+                                    },
+                                    sort_keys=True,
+                                    default=str
+                                )
 
-                                        tool_result = {
-                                            "result": result_text
-                                        }
-
-                                    if result.isError:
-                                        tool_result = {
-                                            "success": False,
-                                            "error": str(tool_result)
-                                        }
-
-                                except Exception as error:
+                                if tool_name == "place_order":
 
                                     tool_result = {
                                         "success": False,
-                                        "error": str(error)
+                                        "error": (
+                                            "Order placement is disabled "
+                                            "in the AI conversation. "
+                                            "Use the separate trusted "
+                                            "confirmation flow."
+                                        )
                                     }
 
-                            function_responses.append(
-                                types.Part.from_function_response(
-                                    name=tool_name,
-                                    response=tool_result
+                                elif call_key in executed_calls:
+
+                                    tool_result = {
+                                        "success": False,
+                                        "error": (
+                                            "This exact tool call was already "
+                                            "executed during this request. "
+                                            "Do not repeat it. Use the previous "
+                                            "result to answer the user."
+                                        )
+                                    }
+
+                                else:
+
+                                    executed_calls.add(call_key)
+
+                                    try:
+
+                                        result = await session.call_tool(
+                                            tool_name,
+                                            arguments=arguments
+                                        )
+
+                                        structured = getattr(
+                                            result,
+                                            "structuredContent",
+                                            None
+                                        )
+
+                                        if structured is not None:
+                                            tool_result = structured
+
+                                        else:
+
+                                            result_text = "\n".join(
+                                                item.text
+                                                for item in result.content
+                                                if hasattr(item, "text")
+                                            )
+
+                                            tool_result = {
+                                                "result": result_text
+                                            }
+
+                                        if result.isError:
+                                            tool_result = {
+                                                "success": False,
+                                                "error": str(tool_result)
+                                            }
+
+                                    except Exception as error:
+
+                                        tool_result = {
+                                            "success": False,
+                                            "error": str(error)
+                                        }
+
+                                function_responses.append(
+                                    types.Part.from_function_response(
+                                        name=tool_name,
+                                        response=tool_result
+                                    )
+                                )
+
+                            contents.append(
+                                types.Content(
+                                    role="user",
+                                    parts=function_responses
                                 )
                             )
 
-                        # Send MCP tool results back to Gemini.
-                        contents.append(
-                            types.Content(
-                                role="user",
-                                parts=function_responses
-                            )
+                        return (
+                            "I couldn't complete the request within the "
+                            "tool-call limit. Please try a more specific request."
                         )
-
-                    return (
-                        "I couldn't complete the request within the "
-                        "tool-call limit. Please try a more specific request."
-                    )
 
         except Exception as error:
 

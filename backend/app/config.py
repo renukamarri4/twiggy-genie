@@ -1,4 +1,3 @@
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +10,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 
     GEMINI_API_KEY: str | None = None
+    MCP_SERVER_URL: str = "http://127.0.0.1:8001/mcp"
 
     model_config = SettingsConfigDict(
         env_file=".env",
